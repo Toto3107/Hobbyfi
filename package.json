@@ -11,7 +11,7 @@
     "dev": "tsx watch src/server.ts",
     "build": "tsc",
     "start": "node dist/server.js",
-    "eval": "ts-node src/evals/run.ts"
+    "eval": "tsx src/evals/run.ts"
   },
   "keywords": [],
   "author": "",

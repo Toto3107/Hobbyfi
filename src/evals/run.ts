@@ -1,3 +1,14 @@
+import nodeCrypto from 'node:crypto';
+
+if (!globalThis.crypto) {
+  Object.defineProperty(globalThis, 'crypto', {
+    value: nodeCrypto,
+    writable: false,
+    configurable: true,
+  });
+}
+
+
 import "dotenv/config";
 import { mastra } from "../mastra/index";
 import { RequestContext } from "@mastra/core/di";
