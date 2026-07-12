@@ -1,0 +1,218 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8" />
+<title>HobbyFi Copilot — Vendor Portal Demo</title>
+<style>
+  body { font-family: -apple-system, sans-serif; margin: 0; background: #f7f7f8; color: #1a1a1a; }
+  header { background: #1a1a2e; color: white; padding: 16px 24px; display: flex; justify-content: space-between; align-items: center; }
+  header select { padding: 6px; border-radius: 6px; }
+  .layout { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; padding: 16px; max-width: 1200px; margin: 0 auto; }
+  .panel { background: white; border-radius: 10px; padding: 16px; box-shadow: 0 1px 3px rgba(0,0,0,0.08); }
+  .panel h2 { margin-top: 0; font-size: 16px; }
+  #chatLog { height: 340px; overflow-y: auto; border: 1px solid #eee; border-radius: 8px; padding: 10px; margin-bottom: 8px; }
+  .msg { margin-bottom: 10px; padding: 8px 10px; border-radius: 8px; max-width: 85%; }
+  .msg.user { background: #e6e9ff; margin-left: auto; }
+  .msg.agent { background: #f1f1f3; }
+  #chatForm { display: flex; gap: 8px; }
+  #chatInput { flex: 1; padding: 8px; border: 1px solid #ddd; border-radius: 6px; }
+  button { cursor: pointer; border: none; border-radius: 6px; padding: 8px 12px; font-size: 13px; }
+  .btn-primary { background: #4f46e5; color: white; }
+  .btn-approve { background: #16a34a; color: white; }
+  .btn-reject { background: #dc2626; color: white; }
+  .action-card { border: 1px solid #eee; border-radius: 8px; padding: 10px; margin-bottom: 8px; }
+  .action-card .meta { font-size: 12px; color: #666; margin: 4px 0; }
+  .status-pill { font-size: 11px; padding: 2px 8px; border-radius: 999px; }
+  .status-pending { background: #fef3c7; color: #92400e; }
+  .status-executed { background: #dcfce7; color: #166534; }
+  .status-rejected { background: #fee2e2; color: #991b1b; }
+  .full-width { grid-column: span 2; }
+  #auditLog { font-size: 12px; font-family: monospace; max-height: 200px; overflow-y: auto; background: #0a0a12; color: #a3e635; padding: 10px; border-radius: 8px; }
+</style>
+</head>
+<body>
+<header>
+  <strong>HobbyFi Copilot — Vendor Portal Demo</strong>
+  <div id="loginBar">
+    <select id="vendorSelect"></select>
+    <input id="passwordInput" type="password" placeholder="password" style="padding:6px;border-radius:6px;border:1px solid #ccc;" />
+    <button class="btn-primary" id="loginBtn">Log in</button>
+    <span id="loginStatus" style="margin-left:8px;font-size:12px;"></span>
+  </div>
+</header>
+
+<div class="layout">
+  <div class="panel">
+    <h2>💬 Chat with Copilot</h2>
+    <div id="chatLog"></div>
+    <form id="chatForm">
+      <input id="chatInput" placeholder="e.g. what's my revenue today?" autocomplete="off" />
+      <button class="btn-primary" type="submit">Send</button>
+    </form>
+  </div>
+
+  <div class="panel">
+    <h2>⏳ Pending Actions (needs your approval)</h2>
+    <div id="pendingActions">Loading...</div>
+  </div>
+
+  <div class="panel full-width">
+    <h2>🧾 Audit Log</h2>
+    <div id="auditLog">Loading...</div>
+  </div>
+</div>
+
+<script>
+let currentVendor = null;
+let threadId = null;
+let authToken = null;
+
+async function loadVendors() {
+  document.getElementById('loginBtn').addEventListener('click', doLogin);
+  document.getElementById('passwordInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') doLogin(); });
+  setLoginStatus('Loading vendors...', false);
+
+  try {
+    const vendors = await fetch('/api/vendors').then(r => r.json());
+    const sel = document.getElementById('vendorSelect');
+    sel.innerHTML = vendors.map(v => `<option value="${v.id}">${v.name} (${v.activity_category})</option>`).join('');
+    setLoginStatus('Not logged in', false);
+  } catch (err) {
+    setLoginStatus('Could not load vendors -- is the server running?', true);
+  }
+}
+
+// The dropdown only PICKS which vendor to attempt login as -- it does
+// NOT switch identity by itself. A real password must be submitted and
+// verified server-side (bcrypt.compare against vendors.password_hash)
+// before a token is issued and the dashboard shows that vendor's data.
+async function doLogin() {
+  const vendorId = document.getElementById('vendorSelect').value;
+  const password = document.getElementById('passwordInput').value;
+  if (!password) { setLoginStatus('Enter a password', true); return; }
+
+  const btn = document.getElementById('loginBtn');
+  btn.disabled = true;
+  setLoginStatus('Logging in...', false);
+
+  try {
+    const res = await fetch('/api/login', {
+      method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({ vendorId, password })
+    });
+
+    let data;
+    try {
+      data = await res.json();
+    } catch {
+      // Server returned something that isn't JSON (e.g. a crash page) --
+      // this used to throw silently here and make the button look dead.
+      setLoginStatus('Server error (not valid JSON response) -- check server logs', true);
+      return;
+    }
+
+    if (!res.ok) {
+      setLoginStatus(data.error || 'Login failed', true);
+      authToken = null;
+      return;
+    }
+
+    authToken = data.token;
+    currentVendor = vendorId;
+    threadId = 'vendor-' + vendorId;
+    document.getElementById('passwordInput').value = '';
+    document.getElementById('chatLog').innerHTML = '';
+    setLoginStatus('Logged in as ' + vendorId, false);
+    refreshAll();
+  } catch (networkErr) {
+    // fetch() itself failed -- server not running, wrong port, network down, etc.
+    setLoginStatus('Could not reach server: ' + networkErr.message, true);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+function setLoginStatus(text, isError) {
+  const el = document.getElementById('loginStatus');
+  el.textContent = text;
+  el.style.color = isError ? '#dc2626' : '#16a34a';
+}
+
+function requireAuth() {
+  if (!authToken) { setLoginStatus('Log in first', true); return false; }
+  return true;
+}
+
+function authHeaders(extra = {}) {
+  return { 'Authorization': 'Bearer ' + authToken, ...extra };
+}
+
+function addMsg(text, who) {
+  const log = document.getElementById('chatLog');
+  const div = document.createElement('div');
+  div.className = 'msg ' + who;
+  div.textContent = text;
+  log.appendChild(div);
+  log.scrollTop = log.scrollHeight;
+}
+
+document.getElementById('chatForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  if (!requireAuth()) return;
+  const input = document.getElementById('chatInput');
+  const message = input.value.trim();
+  if (!message) return;
+  addMsg(message, 'user');
+  input.value = '';
+  addMsg('...', 'agent');
+  const res = await fetch('/api/chat', {
+    method: 'POST', headers: authHeaders({'Content-Type': 'application/json'}),
+    body: JSON.stringify({ message, threadId })
+  }).then(r => r.json());
+  document.querySelectorAll('.msg.agent').forEach(el => { if (el.textContent === '...') el.remove(); });
+  addMsg(res.reply || res.error, 'agent');
+  refreshPendingActions();
+  refreshAuditLog();
+});
+
+async function refreshPendingActions() {
+  if (!authToken) return;
+  const actions = await fetch(`/api/vendors/${currentVendor}/pending-actions`, { headers: authHeaders() }).then(r => r.json());
+  const el = document.getElementById('pendingActions');
+  if (!actions.length) { el.innerHTML = '<p style="color:#888">No pending actions.</p>'; return; }
+  el.innerHTML = actions.map(a => {
+    const diff = typeof a.diff_json === 'string' ? JSON.parse(a.diff_json) : a.diff_json;
+    const pillClass = a.status === 'pending' ? 'status-pending' : a.status === 'executed' ? 'status-executed' : 'status-rejected';
+    return `<div class="action-card">
+      <strong>${a.action_type.replace('_',' ')}</strong> <span class="status-pill ${pillClass}">${a.status}</span>
+      <div class="meta">Change: ${diff.field} ${diff.old} \u2192 ${diff.new}</div>
+      <div class="meta">Reason: ${a.reason}</div>
+      ${a.status === 'pending' ? `
+        <button class="btn-approve" onclick="decide('${a.id}','approved')">Approve</button>
+        <button class="btn-reject" onclick="decide('${a.id}','rejected')">Reject</button>
+      ` : ''}
+    </div>`;
+  }).join('');
+}
+
+async function decide(id, decision) {
+  await fetch(`/api/pending-actions/${id}/decide`, {
+    method: 'POST', headers: authHeaders({'Content-Type':'application/json'}), body: JSON.stringify({decision})
+  });
+  refreshPendingActions();
+  refreshAuditLog();
+}
+
+async function refreshAuditLog() {
+  if (!authToken) return;
+  const logs = await fetch(`/api/vendors/${currentVendor}/audit-log`, { headers: authHeaders() }).then(r => r.json());
+  document.getElementById('auditLog').innerHTML = logs.map(l =>
+    `[${l.created_at}] ${l.actor} \u2192 ${l.event_type} :: ${JSON.stringify(l.detail_json)}`
+  ).join('<br/>') || 'No activity yet.';
+}
+
+function refreshAll() { refreshPendingActions(); refreshAuditLog(); }
+loadVendors();
+</script>
+</body>
+</html>
